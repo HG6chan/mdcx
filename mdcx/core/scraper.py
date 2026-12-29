@@ -1130,7 +1130,9 @@ async def move_sub(
         sub_old_path = str(folder_old_path / (file_name + sub))
         sub_new_path = str(folder_new_path / (naming_rule + sub))
         sub_new_path_chs = str(folder_new_path / (naming_rule + ".chs" + sub))
-        if manager.config.subtitle_add_chs and ".chs" not in sub:
+        sub_lower = sub.lower()
+        has_lang_suffix = any(lang in sub_lower for lang in (".zh.", ".zh-", ".chi.", ".zho."))
+        if manager.config.subtitle_add_chs and ".chs" not in sub and not has_lang_suffix:
             sub_new_path = sub_new_path_chs
         if await aiofiles.os.path.exists(sub_old_path) and not await aiofiles.os.path.exists(sub_new_path):
             if copy_flag:

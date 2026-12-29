@@ -11017,7 +11017,7 @@ class Ui_MDCx(object):
         self.checkBox_filename.setText(_translate("MDCx", "视频文件名"))
         self.label_120.setText(_translate("MDCx", "添加中文字幕字符："))
         self.groupBox_45.setTitle(_translate("MDCx", "添加外挂字幕"))
-        self.label_113.setText(_translate("MDCx", "刮削时，如果视频无内嵌字幕且同目录无字幕文件，则从字幕文件目录查找并复制字幕"))
+        self.label_113.setText(_translate("MDCx", "开启「刮削时自动添加字幕」后，视频无内嵌字幕且同目录无字幕文件时，先从字幕文件目录查找并复制字幕；找不到时从 SubtitleCat 在线检索并下载简体中文字幕"))
         self.label_102.setText(_translate("MDCx", "下载字幕包解压，填写字幕文件目录的路径"))
         self.label_download_sub_zip.setText(_translate("MDCx", "点击下载字幕包"))
         self.label_111.setText(_translate("MDCx", "字幕文件目录："))
@@ -11027,7 +11027,7 @@ class Ui_MDCx(object):
         self.pushButton_select_subtitle_folder.setText(_translate("MDCx", "选择目录"))
         self.pushButton_add_sub_for_all_video.setText(_translate("MDCx", "点击检查所有视频的字幕情况并为无字幕视频添加字幕"))
         self.label_125.setText(_translate("MDCx", "<p\n"
-"                          style=\'line-height:20px\'>当字幕文件目录为空时，将只检查并统计无字幕的视频列表<br>\n"
+"                          style=\'line-height:20px\'>开启「刮削时自动添加字幕」后，本地字幕目录为空或不存在时会尝试从 SubtitleCat 在线检索并下载简体中文字幕<br>\n"
 "                          当视频已识别为有字幕状态时（已有字幕或包含中文字幕字符等），不会重复添加字幕<br>\n"
 "                          当视频添加新的外挂字幕后，如勾选重新刮削，将在添加结束后自动刮削<br>\n"
 "                          当视频之前添加了外挂字幕，但是还没有重新刮削时，这时也会自动刮削<br>\n"

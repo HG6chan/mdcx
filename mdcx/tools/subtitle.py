@@ -3,6 +3,7 @@ import traceback
 import aiofiles.os
 
 from ..base.file import movie_lists
+from ..base.subtitle_cat import download_chinese_subtitle, save_subtitle_file
 from ..config.extend import get_movie_path_setting
 from ..config.manager import manager
 from ..core.file import get_file_info_v2
@@ -29,11 +30,15 @@ async def add_sub_for_all_video() -> None:
     signal.change_buttons_status.emit()
     rescrape_started = False
     try:
-        sub_add = True
+        subtitle_folder = manager.config.subtitle_folder
+        local_sub_add = bool(
+            subtitle_folder and await aiofiles.os.path.exists(subtitle_folder)
+        )
         signal.show_log_text(f"{ICON_NOTE} 开始检查无字幕视频并为其添加字幕")
-        if manager.config.subtitle_folder == "" or not await aiofiles.os.path.exists(manager.config.subtitle_folder):
-            sub_add = False
-            signal.show_log_text(f" {ICON_WARN} 字幕文件夹不存在，只能检查无字幕视频，无法添加字幕")
+        if not local_sub_add:
+            signal.show_log_text(
+                f" {ICON_WARN} 字幕文件夹不存在，将跳过本地字幕包并尝试从 SubtitleCat 在线下载简体中文字幕"
+            )
 
         movie_path = get_movie_path_setting().movie_path
         signal.show_log_text(f" 📁 影片目录: {movie_path}\n 🔎 正在检查所有视频，请稍候…")
@@ -45,9 +50,9 @@ async def add_sub_for_all_video() -> None:
         movie_list = await movie_lists([], movie_type, movie_path)  # 获取所有需要刮削的影片列表
         sub_type_list = manager.config.sub_type  # 本地字幕文件后缀
         subtitle_file_index = {}
-        if sub_add:
-            signal.show_log_text(f" 🔎 正在递归扫描字幕文件夹: {manager.config.subtitle_folder}")
-            subtitle_file_index = await build_file_name_index(manager.config.subtitle_folder)
+        if local_sub_add:
+            signal.show_log_text(f" 🔎 正在递归扫描字幕文件夹: {subtitle_folder}")
+            subtitle_file_index = await build_file_name_index(subtitle_folder)
             signal.show_log_text(f"    字幕文件夹共发现 {len(subtitle_file_index)} 个文件")
 
         add_count = 0
@@ -64,8 +69,8 @@ async def add_sub_for_all_video() -> None:
                 no_sub_count += 1
                 signal.show_log_text(f" ⏭ 无字幕: {movie}")
                 cd_part = file_info.cd_part
-                if sub_add:
-                    add_succ = False
+                add_succ = False
+                if local_sub_add:
                     for sub_type in sub_type_list:
                         sub_path = find_file_from_index(
                             subtitle_file_index,
@@ -81,14 +86,38 @@ async def add_sub_for_all_video() -> None:
                             signal.show_log_text(f" ✅ 字幕已复制: {sub_file_name}\n    来源: {sub_path}")
                             new_sub_movie_list.append(movie)
                             add_succ = True
-                    if add_succ:
-                        add_count += 1
+                            break
+                if not add_succ:
+                    downloaded = await download_chinese_subtitle(
+                        number,
+                        file_hint=f"{file_name} {folder_old_path}",
+                    )
+                    if downloaded:
+                        saved_path = await save_subtitle_file(
+                            folder_old_path,
+                            file_name,
+                            downloaded.content,
+                            add_chs=manager.config.subtitle_add_chs,
+                        )
+                        signal.show_log_text(
+                            f" ✅ 字幕已在线下载: {saved_path.name}\n"
+                            f"    来源: SubtitleCat | {downloaded.title}\n"
+                            f"    页面: {downloaded.page_url}"
+                        )
+                        new_sub_movie_list.append(movie)
+                        add_succ = True
+                if add_succ:
+                    add_count += 1
             elif sub_list:
                 for sub_type in sub_list:
                     sub_old_path = str(folder_old_path / (file_name + sub_type))
                     sub_new_path = str(folder_old_path / (file_name + ".chs" + sub_type))
                     if manager.config.subtitle_add_chs:
-                        if ".chs" not in sub_old_path and not await aiofiles.os.path.exists(sub_new_path):
+                        lower_sub_old_path = sub_old_path.lower()
+                        has_lang_suffix = any(
+                            lang in lower_sub_old_path for lang in (".zh.", ".zh-", ".chi.", ".zho.")
+                        )
+                        if ".chs" not in sub_old_path and not has_lang_suffix and not await aiofiles.os.path.exists(sub_new_path):
                             await move_file_async(sub_old_path, sub_new_path)
                             signal.show_log_text(
                                 f" ✅ 字幕已重命名: {file_name + sub_type} → {file_name + '.chs' + sub_type}"

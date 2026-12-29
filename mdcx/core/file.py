@@ -8,6 +8,7 @@ import aiofiles
 import aiofiles.os
 
 from ..base.number import remove_escape_string
+from ..base.subtitle_cat import download_chinese_subtitle, save_subtitle_file
 from ..config.enums import CDChar, Switch
 from ..config.manager import manager
 from ..consts import IS_MAC, IS_WINDOWS
@@ -602,16 +603,18 @@ async def get_file_info_v2(file_path: Path, copy_sub: bool = True) -> FileInfo:
         if "-C." in str(cnword_list).upper():
             cnword_list.append("-C ")
         sub_type_list = manager.config.sub_type  # 本地字幕后缀
+        chinese_lang_suffixes = (".chs", ".zh", ".zh-cn", ".zh-hans", ".chi", ".zho")
         for sub_type in sub_type_list:  # 查找本地字幕, 可能多个
-            sub_type_chs = ".chs" + sub_type
-            sub_path_chs = folder_path / (file_name + sub_type_chs)
-            sub_path = folder_path / (file_name + sub_type)
-            if await aiofiles.os.path.exists(sub_path_chs):
-                sub_list.append(sub_type_chs)
-                c_word = cnword_style  # 中文字幕影片后缀
-                has_sub = True
-            if await aiofiles.os.path.exists(sub_path):
-                sub_list.append(sub_type)
+            matched_suffixes = []
+            for lang_suffix in chinese_lang_suffixes:
+                sub_type_lang = lang_suffix + sub_type
+                if await aiofiles.os.path.exists(folder_path / (file_name + sub_type_lang)):
+                    matched_suffixes.append(sub_type_lang)
+            if await aiofiles.os.path.exists(folder_path / (file_name + sub_type)):
+                matched_suffixes.append(sub_type)
+            for matched_suffix in matched_suffixes:
+                if matched_suffix not in sub_list:
+                    sub_list.append(matched_suffix)
                 c_word = cnword_style  # 中文字幕影片后缀
                 has_sub = True
             if file_ori_path:  # 原身路径
@@ -705,6 +708,30 @@ async def get_file_info_v2(file_path: Path, copy_sub: bool = True) -> FileInfo:
                         c_word = cnword_style  # 中文字幕影片后缀
                         has_sub = True
                         break
+
+            # 本地字幕包没有匹配时，回退到 SubtitleCat 检索简体中文字幕。
+            if not has_sub:
+                downloaded = await download_chinese_subtitle(
+                    movie_number,
+                    file_hint=f"{file_name} {folder_path}",
+                )
+                if downloaded:
+                    saved_path = await save_subtitle_file(
+                        folder_path,
+                        file_name,
+                        downloaded.content,
+                        add_chs=manager.config.subtitle_add_chs,
+                    )
+                    saved_suffix = saved_path.name[len(file_name) :]
+                    if saved_suffix not in sub_list:
+                        sub_list.append(saved_suffix)
+                    LogBuffer.log().write(
+                        f"\n\n ✅ 字幕已在线下载: {saved_path.name}\n"
+                        f"    来源: SubtitleCat | {downloaded.title}\n"
+                        f"    页面: {downloaded.page_url}"
+                    )
+                    c_word = cnword_style  # 中文字幕影片后缀
+                    has_sub = True
 
         mosaic = normalize_mosaic(mosaic)
 
