@@ -1,0 +1,114 @@
+name: Retry Release on macOS Runner Queue
+
+on:
+  workflow_run:
+    workflows: ["Build and Release with Python3.13"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "要检查的发布 workflow run ID"
+        required: true
+      dry_run:
+        description: "只检查是否满足重试条件，不触发新的发布运行"
+        required: false
+        default: "false"
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Retry when macOS hosted runner was not acquired
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.inputs.run_id || github.event.workflow_run.id }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          MAX_ATTEMPTS: "4"
+        run: |
+          set -euo pipefail
+          run_json=$(gh api "repos/$REPO/actions/runs/$RUN_ID")
+          conclusion=$(jq -r '.conclusion // ""' <<<"$run_json")
+          event=$(jq -r '.event // ""' <<<"$run_json")
+          ref=$(jq -r '.head_branch // ""' <<<"$run_json")
+          sha=$(jq -r '.head_sha // ""' <<<"$run_json")
+
+          if [ "$conclusion" != "failure" ]; then
+            echo "run $RUN_ID conclusion=$conclusion, 不重试"
+            exit 0
+          fi
+          case "$event" in
+            push|workflow_dispatch) ;;
+            *) echo "event=$event 不在自动重试范围"; exit 0 ;;
+          esac
+          if [[ ! "$ref" =~ ^220[0-9]+$ ]]; then
+            echo "ref=$ref 不是发布 tag，不自动重试"
+            exit 0
+          fi
+
+          # 只处理 macOS 作业因拿不到托管 runner 被取消（从未启动过步骤、runner_id=0）的情况；
+          # 真正的构建失败必须暴露出来，不能靠重试掩盖。
+          jobs_json=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100")
+          queued_macos=$(jq '[.jobs[] | select(.name | startswith("build-app (macos")) | select(.conclusion == "cancelled" and ((.runner_id // 0) == 0))] | length' <<<"$jobs_json")
+          if [ "$queued_macos" -eq 0 ]; then
+            echo "未发现 macOS runner 排队取消的作业，不重试"
+            exit 0
+          fi
+
+          # 同一提交已有成功发布运行时不再重复触发（避免人工排查或重复事件造成冗余构建）
+          existing_runs=$(gh run list --repo "$REPO" --workflow release.yml --limit 30 --json headSha,conclusion)
+          success_count=$(jq --arg sha "$sha" '[.[] | select(.headSha == $sha and .conclusion == "success")] | length' <<<"$existing_runs")
+          if [ "$success_count" -gt 0 ]; then
+            echo "提交 $sha 已有成功发布运行，无需重试"
+            exit 0
+          fi
+
+          echo "检测到 macOS runner 排队失败：run=$RUN_ID ref=$ref sha=$sha"
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "dry_run=true，跳过实际触发"
+            exit 0
+          fi
+
+          # 新触发的发布运行若同样排队失败，不会再次触发 workflow_run（GITHUB_TOKEN 触发的运行存在递归限制），
+          # 因此在本任务内完成“触发 → 等待 → 判断 → 再触发”的完整重试循环。
+          for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+            echo "第 $attempt/$MAX_ATTEMPTS 次重试：重新触发 release.yml（ref=$ref，tag=$ref）"
+            previous_id=$(gh run list --repo "$REPO" --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId // 0')
+            gh workflow run release.yml --repo "$REPO" --ref "$ref" -f tag="$ref"
+            new_id=""
+            for _ in $(seq 1 20); do
+              sleep 3
+              candidate=$(gh run list --repo "$REPO" --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId // 0')
+              if [ "$candidate" != "0" ] && [ "$candidate" != "$previous_id" ]; then
+                new_id="$candidate"
+                break
+              fi
+            done
+            if [ -z "$new_id" ]; then
+              echo "未能确认新触发的发布运行 ID，停止自动重试"
+              exit 1
+            fi
+
+            echo "等待发布运行 $new_id 完成..."
+            gh run watch "$new_id" --repo "$REPO" --exit-status || true
+            run_info=$(gh run view "$new_id" --repo "$REPO" --json conclusion,jobs)
+            run_conclusion=$(jq -r '.conclusion // ""' <<<"$run_info")
+            if [ "$run_conclusion" = "success" ]; then
+              echo "发布运行 $new_id 成功"
+              exit 0
+            fi
+            retry_queued=$(jq '[.jobs[] | select(.name | startswith("build-app (macos")) | select(.conclusion == "cancelled" and ((.runner_id // 0) == 0))] | length' <<<"$run_info")
+            if [ "$retry_queued" -eq 0 ]; then
+              echo "发布运行 $new_id 失败不是 macOS runner 排队导致（conclusion=$run_conclusion），停止自动重试"
+              exit 1
+            fi
+            echo "发布运行 $new_id 仍是 macOS runner 排队失败，继续重试"
+            sleep 20
+          done
+          echo "已达到最大重试次数 $MAX_ATTEMPTS，macOS 构建仍未成功，请检查 GitHub Actions 托管 runner 容量"
+          exit 1
